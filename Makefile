@@ -1,7 +1,7 @@
 GOLANGCI_LINT := github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
 GOVULNCHECK   := golang.org/x/vuln/cmd/govulncheck@v1.11.0
 
-.PHONY: help run build test lint vuln check
+.PHONY: help run build test lint vuln check image
 
 help: ## показать команды
 	@awk -F ':.*## ' '/^[a-z]+:.*## / {printf "  make %-7s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -21,4 +21,7 @@ lint: ## линтер, первый запуск собирает его нес�
 vuln: ## известные уязвимости
 	go run $(GOVULNCHECK) ./...
 
-check: test lint vuln ## всё, что проверяет CI
+check: test lint vuln ## всё, что проверяет CI, кроме образа
+
+image: ## собрать образ Docker
+	docker build -t fxrates .

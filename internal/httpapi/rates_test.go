@@ -141,6 +141,10 @@ func TestProblems(t *testing.T) {
 		return domain.Sheet{}, errors.New("dial tcp 10.0.0.1: secret detail")
 	}
 
+	xdrOnly := func(_ context.Context, date domain.Date) (domain.Sheet, error) {
+		return domain.NewSheet(date, []domain.Rate{{Currency: "XDR", Scaled: 6068500, Quant: 1}})
+	}
+
 	tests := []struct {
 		name     string
 		source   sourceFunc
@@ -156,6 +160,10 @@ func TestProblems(t *testing.T) {
 		{"на дату нет данных", noRates, "/v1/rates?date=2026-12-28", 404, "rates_not_found"},
 		{"слишком далёкая дата", twoRates, "/v1/rates?date=9999-12-31", 404, "rates_not_found"},
 		{"источник недоступен", down, "/v1/rates", 502, "source_unavailable"},
+		{"конвертация: нет такой валюты", twoRates, "/v1/convert?from=XXX&to=KZT&amount=1", 404, "unknown_currency"},
+		{"конвертация: валюта без копеек", xdrOnly, "/v1/convert?from=XDR&to=KZT&amount=1", 422, "currency_not_supported"},
+		{"конвертация: огромный результат", twoRates, "/v1/convert?from=USD&to=KZT&amount=1000000000000000", 400, "invalid_amount"},
+		{"конвертация: источник недоступен", down, "/v1/convert?from=USD&to=KZT&amount=1", 502, "source_unavailable"},
 	}
 
 	for _, tt := range tests {

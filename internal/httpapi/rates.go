@@ -65,7 +65,7 @@ func (a *api) getRate(w http.ResponseWriter, r *http.Request) error {
 
 	rate, ok := result.Sheet.Rate(strings.ToUpper(r.PathValue("currency")))
 	if !ok {
-		return errUnknownCurrency
+		return domain.ErrUnknownCurrency
 	}
 	return writeJSON(w, http.StatusOK, "application/json", rateResponse{newAsOf(result), newRateInfo(rate)})
 }
@@ -101,6 +101,9 @@ type problem struct {
 func (p problem) Error() string { return p.code }
 
 var (
+	errInvalidRequest    = problem{http.StatusBadRequest, "invalid_request", "Parameters from and to are required"}
+	errInvalidAmount     = problem{http.StatusBadRequest, "invalid_amount", "Amount and result must be whole numbers of minor units from 0 to 10^15"}
+	errNotSupported      = problem{http.StatusUnprocessableEntity, "currency_not_supported", "This currency cannot be converted"}
 	errInvalidDate       = problem{http.StatusBadRequest, "invalid_date", "Date must be a real day like 2026-12-28"}
 	errUnknownCurrency   = problem{http.StatusNotFound, "unknown_currency", "No rate for this currency on this date"}
 	errRatesNotFound     = problem{http.StatusNotFound, "rates_not_found", "No rates for this date"}
@@ -116,6 +119,12 @@ func problemFor(err error) problem {
 		return p
 	case errors.Is(err, domain.ErrNoRates):
 		return errRatesNotFound
+	case errors.Is(err, domain.ErrUnknownCurrency):
+		return errUnknownCurrency
+	case errors.Is(err, domain.ErrCurrencyNotSupported):
+		return errNotSupported
+	case errors.Is(err, domain.ErrAmountOutOfRange):
+		return errInvalidAmount
 	case errors.Is(err, app.ErrSourceUnavailable):
 		return errSourceUnavailable
 	default:

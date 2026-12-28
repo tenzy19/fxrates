@@ -80,6 +80,29 @@ func TestParseRealResponses(t *testing.T) {
 	}
 }
 
+// Если источник добавит валюту, а в таблице знаков её не окажется, обновлённый
+// файл в testdata это покажет.
+func TestEveryRealCurrencyIsConvertible(t *testing.T) {
+	t.Parallel()
+
+	sheet, err := parse(readTestdata(t, "2026-12-28.xml"), dec28)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rate := range sheet.Rates() {
+		_, err := sheet.Convert(domain.Money{Minor: 1000, Currency: rate.Currency}, "KZT")
+		if rate.Currency == "XDR" { // расчётная единица МВФ, копеек у неё нет
+			if !errors.Is(err, domain.ErrCurrencyNotSupported) {
+				t.Errorf("XDR: error = %v, want ErrCurrencyNotSupported", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", rate.Currency, err)
+		}
+	}
+}
+
 func TestParseNoRates(t *testing.T) {
 	t.Parallel()
 
