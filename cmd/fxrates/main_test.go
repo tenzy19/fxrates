@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/tenzy19/fxrates/internal/httpapi"
+	"github.com/tenzy19/fxrates/internal/metrics"
 )
 
 // runMainEnv превращает тестовый бинарник в сам сервис. Так тест проверяет
@@ -46,6 +47,10 @@ func TestProcessFinishesRequestOnSIGTERM(t *testing.T) {
 	}
 	asked, answer := make(chan struct{}), make(chan struct{})
 	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("fdate") != "28.12.2026" {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
 		close(asked) // второй запрос вызвал бы панику: повторов здесь быть не должно
 		select {
 		case <-answer:
@@ -76,6 +81,21 @@ func TestProcessFinishesRequestOnSIGTERM(t *testing.T) {
 	}
 	if code, _ := get(t, base+"/readyz"); code != http.StatusOK {
 		t.Errorf("/readyz = %d, want 200", code)
+	}
+
+	// Один неудачный запрос, чтобы увидеть все метрики подключёнными.
+	if code, _ := get(t, base+"/v1/rates?date=2026-12-01"); code != http.StatusBadGateway {
+		t.Errorf("/v1/rates with a failing source = %d, want 502", code)
+	}
+	_, body := get(t, base+"/metrics")
+	for _, line := range []string{
+		`fxrates_http_request_duration_seconds_count{code="502",route="GET /v1/rates"} 1`,
+		`fxrates_cache_lookups_total{result="miss"} 1`,
+		`fxrates_source_request_duration_seconds_count{result="error"} 1`,
+	} {
+		if !strings.Contains(body, line) {
+			t.Errorf("/metrics has no line %q", line)
+		}
 	}
 
 	client := make(chan struct{})
@@ -256,7 +276,7 @@ func startServe(t *testing.T, drain, timeout time.Duration, handler http.Handler
 	logger := slog.New(slog.DiscardHandler)
 	health := new(httpapi.Health)
 	if handler == nil {
-		handler = httpapi.NewHandler(health, nil, logger) // только /healthz и /readyz
+		handler = httpapi.NewHandler(health, nil, logger, metrics.New()) // только /healthz и /readyz
 	}
 
 	ctx, stop := context.WithCancel(t.Context())

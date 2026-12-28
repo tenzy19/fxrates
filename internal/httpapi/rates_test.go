@@ -14,6 +14,7 @@ import (
 
 	"github.com/tenzy19/fxrates/internal/app"
 	"github.com/tenzy19/fxrates/internal/domain"
+	"github.com/tenzy19/fxrates/internal/metrics"
 )
 
 type sourceFunc func(context.Context, domain.Date) (domain.Sheet, error)
@@ -35,11 +36,13 @@ func newTestHandler(t *testing.T, source sourceFunc, ttl time.Duration) (http.Ha
 
 	logs := new(bytes.Buffer)
 	logger := slog.New(NewLogHandler(slog.NewJSONHandler(logs, nil)))
-	service, err := app.New(source, logger, app.Settings{CacheTTL: ttl, CacheMaxDates: 10})
+	m := metrics.New()
+	service, err := app.New(m.WrapSource(source), logger, app.Settings{CacheTTL: ttl, CacheMaxDates: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
-	return NewHandler(new(Health), service, logger), logs
+	m.WatchCache(service.Stats)
+	return NewHandler(new(Health), service, logger, m), logs
 }
 
 func do(t *testing.T, handler http.Handler, target string) *httptest.ResponseRecorder {
@@ -129,6 +132,9 @@ func TestStaleRatesAreMarked(t *testing.T) {
 	if !strings.Contains(logs.String(), "serving stale rates") {
 		t.Error("stale answer is not in the log")
 	}
+	if body := do(t, handler, "/metrics").Body.String(); !strings.Contains(body, "\nfxrates_stale_responses_total 1\n") {
+		t.Error("stale answer is not in the metrics")
+	}
 }
 
 func TestProblems(t *testing.T) {
@@ -203,11 +209,55 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+func TestMetricsCountRequests(t *testing.T) {
+	t.Parallel()
+
+	source := func(ctx context.Context, date domain.Date) (domain.Sheet, error) {
+		if date.Day == 1 {
+			return domain.Sheet{}, errors.New("down")
+		}
+		return twoRates(ctx, date)
+	}
+	handler, _ := newTestHandler(t, source, time.Hour)
+	for _, target := range []string{
+		"/v1/rates/USD?date=2026-12-28", // курсов ещё нет, идём в источник
+		"/v1/rates/USD?date=2026-12-28", // из кеша
+		"/v1/rates/XXX?date=2026-12-28", // из кеша, но такой валюты нет
+		"/v1/rates/USD?date=2026-12-01", // источник не ответил
+		"/v1/rates/USD?date=9999-12-31", // слишком далеко, до кеша не дошло
+		"/healthz",                      // служебные запросы не считаем
+	} {
+		do(t, handler, target)
+	}
+
+	body := do(t, handler, "/metrics").Body.String()
+	const route = `route="GET /v1/rates/{currency}"`
+	for _, line := range []string{
+		`fxrates_http_request_duration_seconds_count{code="200",` + route + `} 2`,
+		`fxrates_http_request_duration_seconds_count{code="404",` + route + `} 2`,
+		`fxrates_http_request_duration_seconds_count{code="502",` + route + `} 1`,
+		`fxrates_cache_lookups_total{result="hit"} 2`,
+		`fxrates_cache_lookups_total{result="miss"} 2`,
+		`fxrates_source_request_duration_seconds_count{result="ok"} 1`,
+		`fxrates_source_request_duration_seconds_count{result="error"} 1`,
+		`fxrates_stale_responses_total 0`,
+	} {
+		if !strings.Contains(body, "\n"+line+"\n") {
+			t.Errorf("no line %q", line)
+		}
+	}
+	for _, leaked := range []string{"USD", "XXX", "healthz"} {
+		if strings.Contains(body, leaked) {
+			t.Errorf("metrics mention %s: every new path would create a new series", leaked)
+		}
+	}
+}
+
 func TestPanicBecomesInternalError(t *testing.T) {
 	t.Parallel()
 
 	logs := new(bytes.Buffer)
-	a := &api{logger: slog.New(NewLogHandler(slog.NewJSONHandler(logs, nil)))}
+	a := &api{logger: slog.New(NewLogHandler(slog.NewJSONHandler(logs, nil))), metrics: metrics.New()}
 	handler := a.handle(func(http.ResponseWriter, *http.Request) error { panic("secret boom") })
 
 	rec := do(t, handler, "/")

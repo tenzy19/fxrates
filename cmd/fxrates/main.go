@@ -16,6 +16,7 @@ import (
 	"github.com/tenzy19/fxrates/internal/app"
 	"github.com/tenzy19/fxrates/internal/config"
 	"github.com/tenzy19/fxrates/internal/httpapi"
+	"github.com/tenzy19/fxrates/internal/metrics"
 	"github.com/tenzy19/fxrates/internal/nbk"
 )
 
@@ -41,13 +42,15 @@ func run(logger *slog.Logger, getenv func(string) string) error {
 	if err != nil {
 		return fmt.Errorf("source client: %w", err)
 	}
-	service, err := app.New(source, logger, app.Settings{
+	m := metrics.New()
+	service, err := app.New(m.WrapSource(source), logger, app.Settings{
 		CacheTTL:      cfg.CacheTTL,
 		CacheMaxDates: cfg.CacheMaxDates,
 	})
 	if err != nil {
 		return fmt.Errorf("rates service: %w", err)
 	}
+	m.WatchCache(service.Stats)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -65,7 +68,7 @@ func run(logger *slog.Logger, getenv func(string) string) error {
 	return serve(ctx, serveParams{
 		logger:          logger,
 		listener:        ln,
-		server:          newServer(logger, httpapi.NewHandler(health, service, logger)),
+		server:          newServer(logger, httpapi.NewHandler(health, service, logger, m)),
 		health:          health,
 		drainDelay:      cfg.DrainDelay,
 		shutdownTimeout: shutdownTimeout,

@@ -109,6 +109,9 @@ func TestConcurrentRequestsMakeOneFetch(t *testing.T) {
 		if got := source.count(today); got != 1 {
 			t.Errorf("source got %d requests, want 1", got)
 		}
+		if got, want := s.Stats(), (Stats{Misses: 100}); got != want {
+			t.Errorf("Stats() = %+v, want %+v", got, want)
+		}
 	})
 }
 

@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/tenzy19/fxrates/internal/metrics"
 )
 
 func TestHealth(t *testing.T) {
@@ -38,7 +40,7 @@ func TestHealth(t *testing.T) {
 
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil)
-			NewHandler(tt.health, nil, nil).ServeHTTP(rec, req)
+			NewHandler(tt.health, nil, nil, metrics.New()).ServeHTTP(rec, req)
 
 			if rec.Code != tt.want {
 				t.Errorf("%s %s = %d, want %d", tt.method, tt.path, rec.Code, tt.want)

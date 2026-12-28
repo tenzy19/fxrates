@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync/atomic"
 	"time"
 	_ "time/tzdata" // в минимальном образе Docker базы часовых поясов может не быть
 
@@ -51,6 +52,14 @@ type Service struct {
 	location *time.Location
 	cache    *cache
 	flight   flight.Group[*entry]
+
+	hits, misses, staleAnswers atomic.Uint64
+}
+
+// Stats — сколько раз с момента запуска ответ нашёлся в кеше, не нашёлся и был
+// отдан устаревшим из-за сбоя источника.
+type Stats struct {
+	Hits, Misses, Stale uint64
 }
 
 // New создаёт сервис. Дни считаются по времени Алматы.
@@ -68,6 +77,11 @@ func New(source RateSource, logger *slog.Logger, settings Settings) (*Service, e
 	}, nil
 }
 
+// Stats возвращает счётчики для метрик.
+func (s *Service) Stats() Stats {
+	return Stats{Hits: s.hits.Load(), Misses: s.misses.Load(), Stale: s.staleAnswers.Load()}
+}
+
 // RatesOn возвращает курсы ровно на указанную дату. Другой датой её не подменяет
 // даже при сбое источника.
 func (s *Service) RatesOn(ctx context.Context, date domain.Date) (Result, error) {
@@ -76,8 +90,10 @@ func (s *Service) RatesOn(ctx context.Context, date domain.Date) (Result, error)
 	}
 
 	if e, ok := s.fresh(date); ok {
+		s.hits.Add(1)
 		return e.result()
 	}
+	s.misses.Add(1)
 
 	e, err := s.flight.Do(ctx, date.String(), func(ctx context.Context) (*entry, error) {
 		// Пока мы шли от первой проверки сюда, предыдущий общий запрос мог
@@ -144,6 +160,7 @@ func (s *Service) fresh(date domain.Date) (*entry, bool) {
 }
 
 func (s *Service) stale(ctx context.Context, requested domain.Date, e *entry) Result {
+	s.staleAnswers.Add(1)
 	s.logger.WarnContext(ctx, "serving stale rates",
 		"requested_date", requested.String(),
 		"rate_date", e.sheet.Date().String(),
