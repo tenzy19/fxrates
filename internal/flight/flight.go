@@ -4,23 +4,16 @@ package flight
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"runtime/debug"
-	"sync"
+
+	"golang.org/x/sync/singleflight"
 )
 
-// Group хранит вызовы, которые выполняются прямо сейчас. Готовые результаты она
-// не запоминает, для этого есть кеш. Нулевое значение готово к работе.
+// Group — singleflight с типом результата и отменой для каждого ждущего. Готовые
+// результаты не запоминает, для этого есть кеш. Нулевое значение готово к работе.
 type Group[V any] struct {
-	mu    sync.Mutex
-	calls map[string]*call[V]
-}
-
-type call[V any] struct {
-	done  chan struct{} // закрывается, когда value и err готовы
-	value V
-	err   error
+	group singleflight.Group
 }
 
 // Do выполняет fn или присоединяется к уже идущему вызову с тем же ключом.
@@ -29,48 +22,23 @@ type call[V any] struct {
 // ушёл: fn получает контекст, который не отменяется вместе с вызвавшим, и
 // доработает для остальных. Срок для fn должен задать тот, кто её написал.
 func (g *Group[V]) Do(ctx context.Context, key string, fn func(context.Context) (V, error)) (V, error) {
-	c := g.join(ctx, key, fn)
+	// Обычный singleflight.Do не подходит: он ждёт fn, даже если клиент уже ушёл.
+	results := g.group.DoChan(key, func() (value any, err error) {
+		// При DoChan паника в fn роняет весь процесс, и поймать её снаружи нельзя.
+		defer func() {
+			if p := recover(); p != nil {
+				err = fmt.Errorf("shared call panicked: %v\n%s", p, debug.Stack())
+			}
+		}()
+		return fn(context.WithoutCancel(ctx))
+	})
 
 	select {
-	case <-c.done:
-		return c.value, c.err
+	case r := <-results:
+		value, _ := r.Val.(V) // после паники Val пуст
+		return value, r.Err
 	case <-ctx.Done():
 		var zero V
 		return zero, ctx.Err()
 	}
-}
-
-func (g *Group[V]) join(ctx context.Context, key string, fn func(context.Context) (V, error)) *call[V] {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-
-	if c, ok := g.calls[key]; ok {
-		return c
-	}
-	c := &call[V]{done: make(chan struct{})}
-	if g.calls == nil {
-		g.calls = make(map[string]*call[V])
-	}
-	g.calls[key] = c
-	go g.run(context.WithoutCancel(ctx), key, c, fn)
-	return c
-}
-
-func (g *Group[V]) run(ctx context.Context, key string, c *call[V], fn func(context.Context) (V, error)) {
-	// Если fn прервётся, не вернув результат, ждущие получат эту ошибку, а не пустой успех.
-	c.err = errors.New("shared call did not finish")
-
-	defer func() {
-		// Паника в этой горутине уронила бы весь процесс: net/http ловит её
-		// только в горутине обработчика.
-		if p := recover(); p != nil {
-			c.err = fmt.Errorf("shared call panicked: %v\n%s", p, debug.Stack())
-		}
-		g.mu.Lock()
-		delete(g.calls, key)
-		g.mu.Unlock()
-		close(c.done)
-	}()
-
-	c.value, c.err = fn(ctx)
 }
