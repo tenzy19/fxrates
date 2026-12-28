@@ -25,14 +25,31 @@ func (h *Health) SetReady(ready bool) {
 func NewHandler(health *Health, rates *app.Service, logger *slog.Logger, m *metrics.Metrics) http.Handler {
 	a := &api{rates: rates, logger: logger, metrics: m}
 
+	routes := map[string]http.Handler{
+		"/healthz":             http.HandlerFunc(healthz),
+		"/readyz":              http.HandlerFunc(health.readyz),
+		"/metrics":             m.Handler(),
+		"/v1/rates":            a.handle(a.listRates),
+		"/v1/rates/{currency}": a.handle(a.getRate),
+		"/v1/convert":          a.handle(a.convert),
+	}
+
+	// Сам ServeMux ответил бы на чужой путь и метод простым текстом. Маршрут без
+	// метода срабатывает, только если не подошёл такой же с GET.
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /healthz", healthz)
-	mux.HandleFunc("GET /readyz", health.readyz)
-	mux.Handle("GET /metrics", m.Handler())
-	mux.Handle("GET /v1/rates", a.handle(a.listRates))
-	mux.Handle("GET /v1/rates/{currency}", a.handle(a.getRate))
-	mux.Handle("GET /v1/convert", a.handle(a.convert))
+	for path, handler := range routes {
+		mux.Handle("GET "+path, handler)
+		mux.Handle(path, a.handle(wrongMethod))
+	}
+	mux.Handle("/", a.handle(unknownPath))
 	return mux
+}
+
+func unknownPath(http.ResponseWriter, *http.Request) error { return errUnknownPath }
+
+func wrongMethod(w http.ResponseWriter, _ *http.Request) error {
+	w.Header().Set("Allow", "GET, HEAD")
+	return errWrongMethod
 }
 
 // healthz отвечает, что процесс жив.

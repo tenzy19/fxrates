@@ -84,7 +84,7 @@ func (m *Metrics) WatchCache(stats func() app.Stats) {
 		lookups("miss", func(s app.Stats) uint64 { return s.Misses }),
 		prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "fxrates_stale_responses_total",
-			Help: "Answers with saved rates because the source was unavailable.",
+			Help: "Answers with saved rates because fresh ones could not be fetched.",
 		}, func() float64 { return float64(stats().Stale) }),
 	)
 }

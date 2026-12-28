@@ -16,7 +16,11 @@ import (
 // смещение тогда было +06, поэтому сутки там сменяются в 18:00 UTC.
 var today = jan(1)
 
-const ttl = 10 * time.Minute
+const (
+	ttl         = 10 * time.Minute
+	pause       = 30 * time.Second
+	sourceLimit = 8
+)
 
 var errDown = errors.New("source is down")
 
@@ -24,9 +28,10 @@ var errDown = errors.New("source is down")
 type fakeSource struct {
 	delay time.Duration
 
-	mu    sync.Mutex
-	err   error
-	calls map[domain.Date]int
+	mu        sync.Mutex
+	err       error
+	calls     map[domain.Date]int
+	now, peak int // походов сейчас и самое большее одновременно
 }
 
 func (f *fakeSource) Fetch(ctx context.Context, date domain.Date) (domain.Sheet, error) {
@@ -36,7 +41,14 @@ func (f *fakeSource) Fetch(ctx context.Context, date domain.Date) (domain.Sheet,
 	}
 	f.calls[date]++
 	n, err := f.calls[date], f.err
+	f.now++
+	f.peak = max(f.peak, f.now)
 	f.mu.Unlock()
+	defer func() {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		f.now--
+	}()
 
 	if f.delay > 0 {
 		select {
@@ -67,7 +79,12 @@ func (f *fakeSource) count(date domain.Date) int {
 func newService(t *testing.T, source RateSource) *Service {
 	t.Helper()
 
-	s, err := New(source, slog.New(slog.DiscardHandler), Settings{CacheTTL: ttl, CacheMaxDates: 400})
+	s, err := New(source, slog.New(slog.DiscardHandler), Settings{
+		CacheTTL:      ttl,
+		CacheMaxDates: 400,
+		SourceLimit:   sourceLimit,
+		FailurePause:  pause,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +307,8 @@ func TestSourceFailure(t *testing.T) {
 			got, err = s.RatesOn(t.Context(), today)
 			want(t, got, err, today, 1, true)
 
-			source.set(nil) // источник ожил, пометка пропала
+			source.set(nil) // источник ожил, после паузы пометка пропадёт
+			time.Sleep(pause)
 			got, err = s.RatesOn(t.Context(), today)
 			want(t, got, err, today, 3, false)
 		})
@@ -355,6 +373,252 @@ func TestSourceFailure(t *testing.T) {
 				t.Errorf("error = %v, want ErrSourceUnavailable", err)
 			}
 		})
+	})
+}
+
+// Источник завис. Ждать его должен один клиент за паузу, остальные сразу
+// получают сохранённое.
+func TestHangingSourceIsAskedOncePerPause(t *testing.T) {
+	t.Parallel()
+
+	const hang = 3 * time.Second
+	yesterday := today.AddDays(-1)
+	tests := []struct {
+		name  string
+		saved domain.Date // на какую дату есть курсы, когда источник зависает
+		ask   func(*Service, context.Context) (Result, error)
+	}{
+		{"дата указана", today, func(s *Service, ctx context.Context) (Result, error) { return s.RatesOn(ctx, today) }},
+		{"дата не указана", today, (*Service).CurrentRates},
+		{"на сегодня ничего нет", yesterday, (*Service).CurrentRates},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				source := new(fakeSource)
+				s := newService(t, source)
+				if _, err := s.RatesOn(t.Context(), tt.saved); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(ttl)
+				source.delay = hang
+				source.set(errDown)
+				before := source.count(today)
+
+				ask := func(wantWait time.Duration) {
+					t.Helper()
+					start := time.Now()
+					got, err := tt.ask(s, t.Context())
+					want(t, got, err, tt.saved, 1, true)
+					if waited := time.Since(start); waited != wantWait {
+						t.Errorf("waited %s, want %s", waited, wantWait)
+					}
+				}
+
+				ask(hang) // первый узнаёт о сбое
+				ask(0)
+				time.Sleep(pause - time.Millisecond)
+				ask(0)
+				time.Sleep(time.Millisecond)
+
+				// Пауза кончилась. Проверяет источник один, второй его не ждёт.
+				var wg sync.WaitGroup
+				wg.Go(func() { ask(hang) })
+				synctest.Wait()
+				ask(0)
+				wg.Wait()
+
+				if got := source.count(today) - before; got != 2 {
+					t.Errorf("source got %d requests, want 2", got)
+				}
+			})
+		})
+	}
+}
+
+func TestPauseConcernsOnlyFailedDate(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		tomorrow := today.AddDays(1)
+		source := new(fakeSource)
+		s := newService(t, source)
+		for _, date := range []domain.Date{today, tomorrow} {
+			if _, err := s.RatesOn(t.Context(), date); err != nil {
+				t.Fatal(err)
+			}
+		}
+		time.Sleep(ttl)
+
+		source.set(errDown)
+		got, err := s.RatesOn(t.Context(), tomorrow)
+		want(t, got, err, tomorrow, 1, true)
+
+		source.set(nil)
+		got, err = s.RatesOn(t.Context(), today)
+		want(t, got, err, today, 2, false)
+	})
+}
+
+// Если отдать нечего, пауза только мешала бы: источник мог уже ожить.
+func TestPauseDoesNotBlockWithoutSavedRates(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		source := &fakeSource{err: errDown}
+		s := newService(t, source)
+		if _, err := s.RatesOn(t.Context(), today); !errors.Is(err, ErrSourceUnavailable) {
+			t.Fatalf("error = %v, want ErrSourceUnavailable", err)
+		}
+
+		source.set(nil)
+		got, err := s.RatesOn(t.Context(), today)
+		want(t, got, err, today, 2, false)
+	})
+}
+
+// Если курсы устаревают быстрее, чем кончается пауза, ожившему источнику она
+// больше не должна мешать.
+func TestAnswerEndsPause(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		source := &fakeSource{err: errDown}
+		s, err := New(source, slog.New(slog.DiscardHandler), Settings{
+			CacheTTL: time.Second, CacheMaxDates: 1, SourceLimit: 1, FailurePause: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RatesOn(t.Context(), today); !errors.Is(err, ErrSourceUnavailable) {
+			t.Fatalf("error = %v, want ErrSourceUnavailable", err)
+		}
+
+		source.set(nil)
+		for _, call := range []int64{2, 3} {
+			got, err := s.RatesOn(t.Context(), today)
+			want(t, got, err, today, call, false)
+			time.Sleep(time.Second)
+		}
+	})
+}
+
+func TestNewRejectsBadSettings(t *testing.T) {
+	t.Parallel()
+
+	for _, settings := range []Settings{
+		{CacheTTL: ttl, CacheMaxDates: 1, FailurePause: pause},
+		{CacheTTL: ttl, CacheMaxDates: 1, SourceLimit: 1},
+	} {
+		if _, err := New(new(fakeSource), slog.New(slog.DiscardHandler), settings); err == nil {
+			t.Errorf("New(%+v) succeeded, want an error", settings)
+		}
+	}
+}
+
+func TestOldPausesAreForgotten(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		p := newPauses(pause)
+		for day := 1; day <= 20; day++ {
+			p.start(jan(day))
+		}
+		time.Sleep(2*pause + time.Millisecond)
+		p.start(jan(21))
+		if got := len(p.until); got != 1 {
+			t.Errorf("remembers %d pauses, want 1", got)
+		}
+	})
+}
+
+func TestManyDatesShareSourceSlots(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		source := &fakeSource{delay: 100 * time.Millisecond}
+		s := newService(t, source)
+
+		var wg sync.WaitGroup
+		for days := range 50 {
+			wg.Go(func() {
+				date := today.AddDays(-1 - days)
+				got, err := s.RatesOn(t.Context(), date)
+				if err != nil || got.Sheet.Date() != date {
+					t.Errorf("RatesOn(%s) = %s, %v", date, got.Sheet.Date(), err)
+				}
+			})
+		}
+		wg.Wait()
+
+		if source.peak != sourceLimit {
+			t.Errorf("source got %d requests at once, want %d", source.peak, sourceLimit)
+		}
+	})
+}
+
+func TestFullQueue(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		source := new(fakeSource)
+		s := newService(t, source)
+		tomorrow, lastWeek := today.AddDays(1), today.AddDays(-7)
+		if _, err := s.RatesOn(t.Context(), tomorrow); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(ttl)
+
+		// Занимаем все места надолго.
+		source.delay = time.Minute
+		var wg sync.WaitGroup
+		for days := range sourceLimit {
+			wg.Go(func() { _, _ = s.RatesOn(t.Context(), today.AddDays(-100-days)) })
+		}
+		synctest.Wait()
+
+		start := time.Now()
+		_, err := s.RatesOn(t.Context(), lastWeek)
+		if !errors.Is(err, ErrBusy) || errors.Is(err, ErrSourceUnavailable) {
+			t.Errorf("error = %v, want ErrBusy and no blame on the source", err)
+		}
+		// Вместе с самым долгим походом, 8 с, это должно уложиться в 10 с,
+		// после которых сервер обрывает ответ.
+		if waited := time.Since(start); waited != time.Second {
+			t.Errorf("waited %s for a slot, want 1s", waited)
+		}
+		if got := source.count(lastWeek); got != 0 {
+			t.Errorf("source got %d requests without a slot", got)
+		}
+
+		// Если на дату есть сохранённые курсы, отдаём их.
+		got, err := s.RatesOn(t.Context(), tomorrow)
+		want(t, got, err, tomorrow, 1, true)
+
+		// Сегодняшняя дата очередь не ждёт.
+		wg.Go(func() { _, _ = s.CurrentRates(t.Context()) })
+		synctest.Wait()
+		if got := source.count(today); got != 1 {
+			t.Errorf("source got %d requests for today, want 1", got)
+		}
+		wg.Wait()
+	})
+}
+
+func TestSlotIsFreedAfterFailure(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		source := &fakeSource{err: errDown}
+		s := newService(t, source)
+		for days := range 2 * sourceLimit {
+			if _, err := s.RatesOn(t.Context(), today.AddDays(-1-days)); !errors.Is(err, ErrSourceUnavailable) {
+				t.Fatalf("error = %v, want ErrSourceUnavailable", err)
+			}
+		}
 	})
 }
 
