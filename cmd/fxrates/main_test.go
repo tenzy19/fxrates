@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -31,14 +32,34 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestProcessStopsOnSIGTERM(t *testing.T) {
+// Проверяем весь сервис разом: настоящий процесс, HTTP до поддельного источника и
+// сигнал остановки в тот момент, когда клиент ещё ждёт курсы.
+func TestProcessFinishesRequestOnSIGTERM(t *testing.T) {
 	t.Parallel()
 
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 
+	xml, err := os.ReadFile("../../internal/nbk/testdata/2026-12-28.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	asked, answer := make(chan struct{}), make(chan struct{})
+	source := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(asked) // второй запрос вызвал бы панику: повторов здесь быть не должно
+		select {
+		case <-answer:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "text/xml")
+		_, _ = w.Write(xml)
+	}))
+	defer source.Close()
+
 	cmd := exec.CommandContext(ctx, os.Args[0])
-	cmd.Env = append(os.Environ(), runMainEnv+"=1", "HTTP_ADDR=127.0.0.1:0", "DRAIN_DELAY=0s")
+	cmd.Env = append(os.Environ(), runMainEnv+"=1", "HTTP_ADDR=127.0.0.1:0", "DRAIN_DELAY=0s",
+		"NBK_URL="+source.URL, "FETCH_TIMEOUT=8s")
 	cmd.Stderr = os.Stderr
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -57,6 +78,20 @@ func TestProcessStopsOnSIGTERM(t *testing.T) {
 		t.Errorf("/readyz = %d, want 200", code)
 	}
 
+	client := make(chan struct{})
+	go func() {
+		defer close(client)
+		code, body := get(t, base+"/v1/rates/USD?date=2026-12-28")
+		if code != http.StatusOK || !strings.Contains(body, `"rate":"456.73"`) {
+			t.Errorf("/v1/rates/USD = %d %s, want 200 with 456.73", code, body)
+		}
+	}()
+
+	select {
+	case <-asked:
+	case <-ctx.Done():
+		t.Fatal("service did not ask the source")
+	}
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +99,11 @@ func TestProcessStopsOnSIGTERM(t *testing.T) {
 	var last string
 	for logs.Scan() {
 		last = logs.Text()
+		if strings.Contains(last, `"msg":"shutting down"`) {
+			close(answer) // источник отвечает, когда остановка уже началась
+		}
 	}
+	<-client
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("process exit: %v, want code 0", err)
 	}
@@ -217,7 +256,7 @@ func startServe(t *testing.T, drain, timeout time.Duration, handler http.Handler
 	logger := slog.New(slog.DiscardHandler)
 	health := new(httpapi.Health)
 	if handler == nil {
-		handler = httpapi.NewHandler(health)
+		handler = httpapi.NewHandler(health, nil, logger) // только /healthz и /readyz
 	}
 
 	ctx, stop := context.WithCancel(t.Context())
