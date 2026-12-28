@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>fxrates: курсы валют</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="/icon.svg" width="39" height="39" alt="">fxrates</div>
+  <button type="button" class="pill" id="api-open"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-3-14-4 18"/></svg>API</button>
+</header>
+
+<main>
+  <noscript><p class="empty">Странице нужен JavaScript. Сам сервис работает и без неё: <a href="/v1/rates">/v1/rates</a>.</p></noscript>
+
+  <section class="hero" id="hero">
+    <svg class="waves" id="waves" viewBox="0 0 660 350" preserveAspectRatio="none" aria-hidden="true"></svg>
+    <div class="top">
+      <p class="tag"><span id="tag">Загружаем курс</span></p>
+      <div class="date" role="group" aria-label="Дата курса">
+        <button type="button" id="previous" aria-label="Предыдущий день"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 6-6 6 6 6"/></svg></button>
+        <input type="date" id="date" aria-label="Дата">
+        <button type="button" id="next" aria-label="Следующий день"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>
+        <button type="button" id="today">Сегодня</button>
+      </div>
+    </div>
+    <h1>Конвертер валют</h1>
+
+    <div role="status">
+      <div class="notice" id="notice" hidden>
+        <p id="notice-text"></p>
+        <button type="button" id="notice-action"></button>
+      </div>
+    </div>
+
+    <div class="pair">
+      <div class="field">
+        <label for="amount">Отдаю</label>
+        <div class="row">
+          <input class="value" id="amount" inputmode="decimal" autocomplete="off" maxlength="30" value="100,50" aria-describedby="hint">
+          <div class="currency" id="from">
+            <span class="flag" aria-hidden="true"></span><span class="code">USD</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            <select aria-label="Исходная валюта"></select>
+          </div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="result">Получаю</label>
+        <div class="row">
+          <output class="value" id="result" for="amount">—</output>
+          <div class="currency" id="to">
+            <span class="flag" aria-hidden="true"></span><span class="code">KZT</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
+            <select aria-label="Итоговая валюта"></select>
+          </div>
+        </div>
+      </div>
+      <button type="button" class="swap" id="swap" aria-label="Поменять валюты местами"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h17l-4-4M21 16H4l4 4"/></svg></button>
+    </div>
+    <div class="quote"><span id="rate"></span><span id="hint" role="status"></span></div>
+  </section>
+
+  <section class="response" id="response" aria-labelledby="response-title">
+    <div class="row">
+      <h2 id="response-title">Ответ сервиса</h2>
+      <p class="status"><strong id="code" hidden></strong><span id="time"></span></p>
+      <button type="button" class="pill" id="copy" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="3"/><path d="M15 5V4a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1"/></svg><span id="copy-label" aria-live="polite">Скопировать curl</span></button>
+    </div>
+    <pre tabindex="0" aria-label="Запрос и ответ"><span class="request"><b>GET</b> <span id="path"></span></span><code id="body"></code></pre>
+    <input id="command" aria-label="Команда curl" readonly hidden>
+  </section>
+
+  <section id="list" aria-labelledby="list-title" hidden>
+    <div class="row heading">
+      <div><h2 id="list-title">Курсы к тенге</h2><p class="muted" id="count"></p></div>
+      <label class="search pill"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><input type="search" id="search" placeholder="Найти валюту" aria-label="Поиск валюты"></label>
+    </div>
+    <div class="table">
+      <table>
+        <thead><tr><th scope="col">Валюта</th><th scope="col">Единиц</th><th scope="col">Курс, ₸</th><th scope="col"><span class="hidden">Перевести</span></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="empty" id="nothing" hidden>Валюта не найдена</p>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <span>Курсы: Национальный Банк Казахстана. Проект с ним не связан.</span>
+  <a href="https://github.com/tenzy19/fxrates">Код на GitHub</a>
+</footer>
+
+<dialog id="api" aria-labelledby="api-title">
+  <div class="row"><h2 id="api-title">API fxrates</h2><button type="button" class="pill" id="api-close" aria-label="Закрыть">✕</button></div>
+  <p>Ссылки открывают настоящие ответы сервиса. Без даты берётся сегодняшний день по Алматы.</p>
+  <ul id="examples"></ul>
+  <p>Сумма передаётся в минимальных единицах валюты: 100,50 USD — это 10050, а 100 KRW — это 100, потому что копеек у воны нет. Число знаков показывает поле <code>digits</code>.</p>
+</dialog>
+
+<template id="row">
+  <tr>
+    <td><span class="name"><span class="flag" aria-hidden="true"></span><b></b><span class="muted"></span></span></td>
+    <td></td>
+    <td></td>
+    <td><button type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19 19 5M6 5h13v13"/></svg></button></td>
+  </tr>
+</template>
+</body>
+</html>

@@ -6,3 +6,4 @@
 !internal
 **/testdata
 **/*_test.go
+**/*.test.js

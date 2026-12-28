@@ -25,6 +25,7 @@ type rateInfo struct {
 	Name     string `json:"name"`
 	Rate     string `json:"rate"`
 	Quant    int64  `json:"quant"`
+	Digits   *int   `json:"digits"` // null, если валюту нельзя пересчитать
 }
 
 // asOf говорит, на какую дату курсы и могли ли они устареть.
@@ -90,7 +91,11 @@ func newAsOf(result app.Result) asOf {
 }
 
 func newRateInfo(r domain.Rate) rateInfo {
-	return rateInfo{Currency: r.Currency, Name: r.Name, Rate: r.Decimal(), Quant: r.Quant}
+	info := rateInfo{Currency: r.Currency, Name: r.Name, Rate: r.Decimal(), Quant: r.Quant}
+	if digits, ok := domain.MinorDigits(r.Currency); ok {
+		info.Digits = &digits
+	}
+	return info
 }
 
 // problem — ошибка, которую можно показать клиенту.
