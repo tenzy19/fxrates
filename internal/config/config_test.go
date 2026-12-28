@@ -19,6 +19,8 @@ func TestLoadDefaults(t *testing.T) {
 		FetchTimeout:  3 * time.Second,
 		CacheTTL:      10 * time.Minute,
 		CacheMaxDates: 400,
+		SourceLimit:   8,
+		FailurePause:  30 * time.Second,
 	}
 	if got != want {
 		t.Errorf("Load() = %+v, want %+v", got, want)
@@ -35,6 +37,8 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 		"FETCH_TIMEOUT":   "8s", // ровно предел
 		"CACHE_TTL":       "1m",
 		"CACHE_MAX_DATES": "1",
+		"SOURCE_LIMIT":    "100", // ровно предел
+		"FAILURE_PAUSE":   "10m", // ровно предел
 	}
 	got, err := Load(func(key string) string { return env[key] })
 	if err != nil {
@@ -47,6 +51,8 @@ func TestLoadReadsEveryVariable(t *testing.T) {
 		FetchTimeout:  8 * time.Second,
 		CacheTTL:      time.Minute,
 		CacheMaxDates: 1,
+		SourceLimit:   100,
+		FailurePause:  10 * time.Minute,
 	}
 	if got != want {
 		t.Errorf("Load() = %+v, want %+v", got, want)
@@ -67,6 +73,10 @@ func TestLoadRejectsBadValues(t *testing.T) {
 		{"кеш без срока", "CACHE_TTL", "0s", "out of range"},
 		{"кеш без места", "CACHE_MAX_DATES", "0", "out of range"},
 		{"слишком большой кеш", "CACHE_MAX_DATES", "10001", "out of range"},
+		{"ни одного места к источнику", "SOURCE_LIMIT", "0", "out of range"},
+		{"слишком много мест", "SOURCE_LIMIT", "101", "out of range"},
+		{"нет паузы после сбоя", "FAILURE_PAUSE", "0s", "out of range"},
+		{"слишком долгая пауза", "FAILURE_PAUSE", "601s", "out of range"},
 		{"не число", "CACHE_MAX_DATES", "много", "invalid syntax"},
 	}
 

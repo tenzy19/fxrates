@@ -37,7 +37,7 @@ func newTestHandler(t *testing.T, source sourceFunc, ttl time.Duration) (http.Ha
 	logs := new(bytes.Buffer)
 	logger := slog.New(NewLogHandler(slog.NewJSONHandler(logs, nil)))
 	m := metrics.New()
-	service, err := app.New(m.WrapSource(source), logger, app.Settings{CacheTTL: ttl, CacheMaxDates: 10})
+	service, err := app.New(m.WrapSource(source), logger, app.Settings{CacheTTL: ttl, CacheMaxDates: 10, SourceLimit: 8, FailurePause: time.Minute})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,6 +158,8 @@ func TestProblems(t *testing.T) {
 		wantCode int
 		want     string
 	}{
+		{"неизвестный путь", twoRates, "/nope", 404, "unknown_path"},
+		{"забыли валюту", twoRates, "/v1/rates/", 404, "unknown_path"},
 		{"нет такого дня", twoRates, "/v1/rates?date=2026-02-31", 400, "invalid_date"},
 		{"другой формат даты", twoRates, "/v1/rates?date=28.12.2026", 400, "invalid_date"},
 		{"пустая дата", twoRates, "/v1/rates?date=", 400, "invalid_date"},
@@ -209,6 +211,35 @@ func TestProblems(t *testing.T) {
 	}
 }
 
+func TestOtherMethodsAreRefused(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newTestHandler(t, twoRates, time.Hour)
+	for _, path := range []string{"/healthz", "/readyz", "/metrics", "/v1/rates", "/v1/rates/USD", "/v1/convert"} {
+		for _, method := range []string{http.MethodPost, http.MethodDelete, http.MethodOptions} {
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, path, nil))
+
+			if rec.Code != http.StatusMethodNotAllowed || !strings.Contains(rec.Body.String(), `"code":"method_not_allowed"`) {
+				t.Errorf("%s %s: got %d %s, want 405 method_not_allowed", method, path, rec.Code, rec.Body)
+			}
+			if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
+				t.Errorf("%s %s: Content-Type = %q", method, path, ct)
+			}
+			if allow := rec.Header().Get("Allow"); allow != "GET, HEAD" {
+				t.Errorf("%s %s: Allow = %q", method, path, allow)
+			}
+		}
+
+		// HEAD обслуживает тот же маршрут, что и GET.
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodHead, path, nil))
+		if rec.Code == http.StatusMethodNotAllowed {
+			t.Errorf("HEAD %s is refused", path)
+		}
+	}
+}
+
 func TestMetricsCountRequests(t *testing.T) {
 	t.Parallel()
 
@@ -226,6 +257,8 @@ func TestMetricsCountRequests(t *testing.T) {
 		"/v1/rates/USD?date=2026-12-01", // источник не ответил
 		"/v1/rates/USD?date=9999-12-31", // слишком далеко, до кеша не дошло
 		"/healthz",                      // служебные запросы не считаем
+		"/random-1",                     // все неизвестные пути — один ряд
+		"/random-2",
 	} {
 		do(t, handler, target)
 	}
@@ -236,6 +269,7 @@ func TestMetricsCountRequests(t *testing.T) {
 		`fxrates_http_request_duration_seconds_count{code="200",` + route + `} 2`,
 		`fxrates_http_request_duration_seconds_count{code="404",` + route + `} 2`,
 		`fxrates_http_request_duration_seconds_count{code="502",` + route + `} 1`,
+		`fxrates_http_request_duration_seconds_count{code="404",route="/"} 2`,
 		`fxrates_cache_lookups_total{result="hit"} 2`,
 		`fxrates_cache_lookups_total{result="miss"} 2`,
 		`fxrates_source_request_duration_seconds_count{result="ok"} 1`,
@@ -246,7 +280,7 @@ func TestMetricsCountRequests(t *testing.T) {
 			t.Errorf("no line %q", line)
 		}
 	}
-	for _, leaked := range []string{"USD", "XXX", "healthz"} {
+	for _, leaked := range []string{"USD", "XXX", "healthz", "random"} {
 		if strings.Contains(body, leaked) {
 			t.Errorf("metrics mention %s: every new path would create a new series", leaked)
 		}
@@ -269,6 +303,21 @@ func TestPanicBecomesInternalError(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "secret boom") {
 		t.Error("panic is not in the log")
+	}
+}
+
+func TestBusyAsksToRetryLater(t *testing.T) {
+	t.Parallel()
+
+	a := &api{logger: slog.New(slog.DiscardHandler), metrics: metrics.New()}
+	handler := a.handle(func(http.ResponseWriter, *http.Request) error { return app.ErrBusy })
+
+	rec := do(t, handler, "/")
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"code":"busy"`) {
+		t.Errorf("got %d %s, want 503 busy", rec.Code, rec.Body)
+	}
+	if got := rec.Header().Get("Retry-After"); got != "1" {
+		t.Errorf("Retry-After = %q, want 1", got)
 	}
 }
 

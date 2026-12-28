@@ -19,6 +19,9 @@ const (
 
 	maxCacheTTL   = 24 * time.Hour
 	maxCacheDates = 10_000 // около 100 МБ
+
+	maxSourceLimit  = 100
+	maxFailurePause = 10 * time.Minute
 )
 
 // Config хранит проверенные настройки.
@@ -41,6 +44,12 @@ type Config struct {
 
 	// CacheMaxDates — сколько дат держать в памяти.
 	CacheMaxDates int
+
+	// SourceLimit — сколько дат запрашивать у источника одновременно.
+	SourceLimit int
+
+	// FailurePause — сколько после сбоя отдавать сохранённые курсы, не спрашивая источник.
+	FailurePause time.Duration
 }
 
 // Load собирает настройки. Функция getenv передаётся снаружи, чтобы тесты
@@ -62,6 +71,12 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if cfg.CacheMaxDates, err = integer(getenv, "CACHE_MAX_DATES", 400, 1, maxCacheDates); err != nil {
+		return Config{}, err
+	}
+	if cfg.SourceLimit, err = integer(getenv, "SOURCE_LIMIT", 8, 1, maxSourceLimit); err != nil {
+		return Config{}, err
+	}
+	if cfg.FailurePause, err = duration(getenv, "FAILURE_PAUSE", 30*time.Second, time.Second, maxFailurePause); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil

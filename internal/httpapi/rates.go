@@ -109,6 +109,9 @@ var (
 	errInvalidDate       = problem{http.StatusBadRequest, "invalid_date", "Date must be a real day like 2026-12-28"}
 	errUnknownCurrency   = problem{http.StatusNotFound, "unknown_currency", "No rate for this currency on this date"}
 	errRatesNotFound     = problem{http.StatusNotFound, "rates_not_found", "No rates for this date"}
+	errUnknownPath       = problem{http.StatusNotFound, "unknown_path", "There is nothing at this path"}
+	errWrongMethod       = problem{http.StatusMethodNotAllowed, "method_not_allowed", "Only GET and HEAD are allowed here"}
+	errBusy              = problem{http.StatusServiceUnavailable, "busy", "Too many different dates at once, try again later"}
 	errSourceUnavailable = problem{http.StatusBadGateway, "source_unavailable", "Rates source is unavailable"}
 	errInternal          = problem{http.StatusInternalServerError, "internal", "Internal error"}
 )
@@ -127,6 +130,8 @@ func problemFor(err error) problem {
 		return errNotSupported
 	case errors.Is(err, domain.ErrAmountOutOfRange):
 		return errInvalidAmount
+	case errors.Is(err, app.ErrBusy):
+		return errBusy
 	case errors.Is(err, app.ErrSourceUnavailable):
 		return errSourceUnavailable
 	default:
@@ -136,6 +141,9 @@ func problemFor(err error) problem {
 
 // write отдаёт ошибку в формате RFC 9457.
 func (p problem) write(w http.ResponseWriter, requestID string) error {
+	if p == errBusy {
+		w.Header().Set("Retry-After", "1") // в секундах
+	}
 	return writeJSON(w, p.status, "application/problem+json", struct {
 		Type      string `json:"type"`
 		Title     string `json:"title"`

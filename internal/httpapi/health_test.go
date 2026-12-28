@@ -21,17 +21,14 @@ func TestHealth(t *testing.T) {
 	tests := []struct {
 		name   string
 		health *Health
-		method string
 		path   string
 		want   int
 	}{
-		{"жив и готов", ready, http.MethodGet, "/healthz", http.StatusOK},
-		{"жив, хотя ещё не готов", notReady, http.MethodGet, "/healthz", http.StatusOK},
-		{"готов", ready, http.MethodGet, "/readyz", http.StatusOK},
-		{"до запуска не готов", notReady, http.MethodGet, "/readyz", http.StatusServiceUnavailable},
-		{"при остановке не готов", stopping, http.MethodGet, "/readyz", http.StatusServiceUnavailable},
-		{"другой метод", ready, http.MethodPost, "/healthz", http.StatusMethodNotAllowed},
-		{"неизвестный путь", ready, http.MethodGet, "/nope", http.StatusNotFound},
+		{"жив и готов", ready, "/healthz", http.StatusOK},
+		{"жив, хотя ещё не готов", notReady, "/healthz", http.StatusOK},
+		{"готов", ready, "/readyz", http.StatusOK},
+		{"до запуска не готов", notReady, "/readyz", http.StatusServiceUnavailable},
+		{"при остановке не готов", stopping, "/readyz", http.StatusServiceUnavailable},
 	}
 
 	for _, tt := range tests {
@@ -39,11 +36,11 @@ func TestHealth(t *testing.T) {
 			t.Parallel()
 
 			rec := httptest.NewRecorder()
-			req := httptest.NewRequestWithContext(t.Context(), tt.method, tt.path, nil)
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.path, nil)
 			NewHandler(tt.health, nil, nil, metrics.New()).ServeHTTP(rec, req)
 
 			if rec.Code != tt.want {
-				t.Errorf("%s %s = %d, want %d", tt.method, tt.path, rec.Code, tt.want)
+				t.Errorf("GET %s = %d, want %d", tt.path, rec.Code, tt.want)
 			}
 		})
 	}

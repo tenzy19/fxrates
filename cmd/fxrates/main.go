@@ -46,6 +46,8 @@ func run(logger *slog.Logger, getenv func(string) string) error {
 	service, err := app.New(m.WrapSource(source), logger, app.Settings{
 		CacheTTL:      cfg.CacheTTL,
 		CacheMaxDates: cfg.CacheMaxDates,
+		SourceLimit:   cfg.SourceLimit,
+		FailurePause:  cfg.FailurePause,
 	})
 	if err != nil {
 		return fmt.Errorf("rates service: %w", err)
