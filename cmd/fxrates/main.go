@@ -13,8 +13,10 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tenzy19/fxrates/internal/app"
 	"github.com/tenzy19/fxrates/internal/config"
 	"github.com/tenzy19/fxrates/internal/httpapi"
+	"github.com/tenzy19/fxrates/internal/nbk"
 )
 
 // shutdownTimeout — сколько всего времени есть на остановку, вместе с паузой DRAIN_DELAY.
@@ -35,6 +37,18 @@ func run(logger *slog.Logger, getenv func(string) string) error {
 		return fmt.Errorf("load config: %w", err)
 	}
 
+	source, err := nbk.New(cfg.SourceURL, cfg.FetchTimeout)
+	if err != nil {
+		return fmt.Errorf("source client: %w", err)
+	}
+	service, err := app.New(source, logger, app.Settings{
+		CacheTTL:      cfg.CacheTTL,
+		CacheMaxDates: cfg.CacheMaxDates,
+	})
+	if err != nil {
+		return fmt.Errorf("rates service: %w", err)
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	// После первого сигнала возвращаем обычное поведение: второй Ctrl+C
@@ -51,7 +65,7 @@ func run(logger *slog.Logger, getenv func(string) string) error {
 	return serve(ctx, serveParams{
 		logger:          logger,
 		listener:        ln,
-		server:          newServer(logger, httpapi.NewHandler(health)),
+		server:          newServer(logger, httpapi.NewHandler(health, service, logger)),
 		health:          health,
 		drainDelay:      cfg.DrainDelay,
 		shutdownTimeout: shutdownTimeout,
@@ -121,14 +135,15 @@ func newServer(logger *slog.Logger, handler http.Handler) *http.Server {
 	}
 }
 
-// newLogger пишет JSON со временем в UTC, где бы ни работал сервис.
+// newLogger пишет JSON со временем в UTC, где бы ни работал сервис. К записям,
+// сделанным во время запроса, добавляется его номер.
 func newLogger(w io.Writer) *slog.Logger {
-	return slog.New(slog.NewJSONHandler(w, &slog.HandlerOptions{
+	return slog.New(httpapi.NewLogHandler(slog.NewJSONHandler(w, &slog.HandlerOptions{
 		ReplaceAttr: func(groups []string, a slog.Attr) slog.Attr {
 			if len(groups) == 0 && a.Key == slog.TimeKey {
 				a.Value = slog.TimeValue(a.Value.Time().UTC())
 			}
 			return a
 		},
-	}))
+	})))
 }

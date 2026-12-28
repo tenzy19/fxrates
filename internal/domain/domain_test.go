@@ -1,6 +1,7 @@
 package domain
 
 import (
+	"cmp"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,53 @@ func TestParseDate(t *testing.T) {
 	for _, s := range []string{"", "2026-02-31", "2025-02-29", "2026-2-3", "03.02.2026", "2026-02-03T00:00:00Z"} {
 		if got, err := ParseDate(s); err == nil {
 			t.Errorf("ParseDate(%q) = %v, want an error", s, got)
+		}
+	}
+}
+
+func TestDateArithmetic(t *testing.T) {
+	t.Parallel()
+
+	newYear := Date{2027, time.January, 1}
+	if got, want := newYear.AddDays(-1), (Date{2026, time.December, 31}); got != want {
+		t.Errorf("AddDays(-1) = %s, want %s", got, want)
+	}
+	if got, want := (Date{2028, time.February, 28}).AddDays(2), (Date{2028, time.March, 1}); got != want {
+		t.Errorf("AddDays(2) in a leap year = %s, want %s", got, want)
+	}
+
+	// Каждая следующая дата позже предыдущей, хотя месяц или день у неё меньше.
+	ordered := []Date{{2025, time.December, 31}, {2026, time.January, 30}, {2026, time.February, 1}, {2026, time.February, 2}}
+	for i, a := range ordered {
+		for j, b := range ordered {
+			if got, want := a.Compare(b), cmp.Compare(i, j); got != want {
+				t.Errorf("%s.Compare(%s) = %d, want %d", a, b, got, want)
+			}
+		}
+	}
+}
+
+func TestDateOfDependsOnTimeZone(t *testing.T) {
+	t.Parallel()
+
+	evening := time.Date(2026, time.December, 28, 19, 30, 0, 0, time.UTC)
+	almaty := time.FixedZone("+05", 5*60*60)
+	if got, want := DateOf(evening), (Date{2026, time.December, 28}); got != want {
+		t.Errorf("in UTC = %s, want %s", got, want)
+	}
+	if got, want := DateOf(evening.In(almaty)), (Date{2026, time.December, 29}); got != want {
+		t.Errorf("in Almaty = %s, want %s", got, want)
+	}
+}
+
+func TestRateDecimal(t *testing.T) {
+	t.Parallel()
+
+	for scaled, want := range map[int64]string{
+		4567300: "456.73", 654000: "65.40", 4290000: "429.00", 22500: "2.25", 1: "0.0001", 12340: "1.234", 100: "0.01",
+	} {
+		if got := (Rate{Scaled: scaled}).Decimal(); got != want {
+			t.Errorf("Decimal() of %d = %s, want %s", scaled, got, want)
 		}
 	}
 }

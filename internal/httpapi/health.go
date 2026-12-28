@@ -3,8 +3,11 @@ package httpapi
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
+
+	"github.com/tenzy19/fxrates/internal/app"
 )
 
 // Health хранит готовность сервиса принимать запросы. Нулевое значение — «не готов».
@@ -18,10 +21,14 @@ func (h *Health) SetReady(ready bool) {
 }
 
 // NewHandler собирает маршруты сервиса.
-func NewHandler(health *Health) http.Handler {
+func NewHandler(health *Health, rates *app.Service, logger *slog.Logger) http.Handler {
+	a := &api{rates: rates, logger: logger}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", health.readyz)
+	mux.Handle("GET /v1/rates", a.handle(a.listRates))
+	mux.Handle("GET /v1/rates/{currency}", a.handle(a.getRate))
 	return mux
 }
 

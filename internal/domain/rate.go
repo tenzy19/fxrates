@@ -40,6 +40,14 @@ func ParseScaledRate(s string) (int64, error) {
 	return scaled, nil
 }
 
+// Decimal возвращает курс в виде 456.73: знаков после точки не меньше двух.
+func (r Rate) Decimal() string {
+	digits := fmt.Sprintf("%0*d", rateDigits+1, r.Scaled)
+	point := len(digits) - rateDigits
+	frac := strings.TrimRight(digits[point:], "0")
+	return digits[:point] + "." + frac + strings.Repeat("0", max(0, 2-len(frac)))
+}
+
 func (r Rate) validate() error {
 	if len(r.Currency) != 3 || strings.Trim(r.Currency, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
 		return fmt.Errorf("currency code %q is not three capital letters", r.Currency)
