@@ -45,3 +45,19 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make vuln
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: make image
+      - name: Запустить образ и остановить по сигналу
+        run: |
+          docker run -d --name fxrates --read-only -p 8080:8080 fxrates
+          curl --fail --silent --show-error --retry 10 --retry-delay 1 --retry-all-errors localhost:8080/readyz
+          docker cp fxrates:/etc/ssl/certs/ca-certificates.crt - > /dev/null
+          docker stop fxrates
+          docker logs fxrates
+          test "$(docker inspect --format '{{.State.ExitCode}}' fxrates)" = 0
+          docker inspect --format '{{.Config.User}}' fxrates | grep '^65532'
