@@ -46,7 +46,7 @@ type RateSource interface {
 type Settings struct {
 	CacheTTL      time.Duration
 	CacheMaxDates int
-	SourceLimit   int           // сколько дат можно запрашивать одновременно
+	SourceLimit   int           // сколько дат, кроме сегодняшней, можно запрашивать одновременно
 	FailurePause  time.Duration // сколько после сбоя отдавать сохранённое, не спрашивая источник
 }
 
@@ -157,10 +157,13 @@ func (s *Service) rates(ctx context.Context, date domain.Date, spare func(domain
 }
 
 func (s *Service) fetch(ctx context.Context, date domain.Date) (*entry, error) {
+	s.pauses.extend(date)
+
 	// Сегодняшняя дата места не ждёт: её спрашивают чаще всего, и чужой перебор
 	// старых дат не должен ей мешать. Одновременный запрос по ней всегда один.
 	if date != s.today() {
 		if err := s.takeSlot(ctx); err != nil {
+			s.pauses.expire(date)
 			return nil, err
 		}
 		defer func() { <-s.slots }()
