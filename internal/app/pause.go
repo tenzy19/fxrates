@@ -42,21 +42,27 @@ func (p *pauses) stop(date domain.Date) {
 	delete(p.until, date)
 }
 
-// active сообщает, что спрашивать источник ещё рано. Когда срок вышел, false
-// получает только один вызов: он проверит источник, а остальным пауза продлена,
-// и ждать вместе с ним они не будут.
+// active сообщает, что спрашивать источник ещё рано.
 func (p *pauses) active(date domain.Date) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	until, ok := p.until[date]
-	if !ok {
-		return false
+	return time.Now().Before(p.until[date])
+}
+
+// extend продлевает паузу, если она была: пока источник проверяет один запрос,
+// остальные не ждут вместе с ним.
+func (p *pauses) extend(date domain.Date) { p.move(date, p.length) }
+
+// expire заканчивает паузу, если она была: источник так и не спросили, пусть
+// попробует следующий запрос.
+func (p *pauses) expire(date domain.Date) { p.move(date, 0) }
+
+func (p *pauses) move(date domain.Date, left time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	if _, ok := p.until[date]; ok {
+		p.until[date] = time.Now().Add(left)
 	}
-	now := time.Now()
-	if now.Before(until) {
-		return true
-	}
-	p.until[date] = now.Add(p.length)
-	return false
 }

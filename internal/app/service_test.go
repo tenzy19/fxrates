@@ -439,6 +439,28 @@ func TestHangingSourceIsAskedOncePerPause(t *testing.T) {
 	}
 }
 
+// Сбоя не было, курсы просто устарели. Отдавать старые незачем: все ждут новых.
+func TestRefreshWithoutFailureIsNotStale(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		source := new(fakeSource)
+		s := newService(t, source)
+		if _, err := s.RatesOn(t.Context(), today); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(ttl)
+
+		source.delay = time.Second
+		var wg sync.WaitGroup
+		wg.Go(func() { _, _ = s.RatesOn(t.Context(), today) })
+		synctest.Wait() // первый уже спрашивает источник
+		got, err := s.RatesOn(t.Context(), today)
+		want(t, got, err, today, 2, false)
+		wg.Wait()
+	})
+}
+
 func TestPauseConcernsOnlyFailedDate(t *testing.T) {
 	t.Parallel()
 
@@ -606,6 +628,72 @@ func TestFullQueue(t *testing.T) {
 		}
 		wg.Wait()
 	})
+}
+
+// Пауза кончилась, но проверить источник не вышло: все места заняты. Новой паузы
+// быть не должно, ведь источник никто не спросил.
+func TestFullQueueDoesNotExtendPause(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		patient time.Duration // сколько клиент готов ждать
+	}{
+		{"клиент дождался отказа", time.Hour},
+		{"клиент ушёл из очереди", maxQueueWait / 2},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			synctest.Test(t, func(t *testing.T) {
+				tomorrow := today.AddDays(1)
+				source := new(fakeSource)
+				s := newService(t, source)
+				if _, err := s.RatesOn(t.Context(), tomorrow); err != nil {
+					t.Fatal(err)
+				}
+				time.Sleep(ttl)
+				source.set(errDown)
+				got, err := s.RatesOn(t.Context(), tomorrow)
+				want(t, got, err, tomorrow, 1, true)
+				time.Sleep(pause)
+
+				// Источник ожил, но все места заняты дольше, чем ждёт очередь.
+				source.set(nil)
+				source.delay = 2 * maxQueueWait
+				var wg sync.WaitGroup
+				for days := range sourceLimit {
+					wg.Go(func() { _, _ = s.RatesOn(t.Context(), today.AddDays(-100-days)) })
+				}
+				synctest.Wait()
+				wg.Go(func() {
+					ctx, cancel := context.WithTimeout(t.Context(), tt.patient)
+					defer cancel()
+					_, _ = s.RatesOn(ctx, tomorrow)
+				})
+				synctest.Wait()
+
+				// Пока один стоит в очереди, остальные вместе с ним не ждут.
+				start := time.Now()
+				got, err = s.RatesOn(t.Context(), tomorrow)
+				want(t, got, err, tomorrow, 1, true)
+				if waited := time.Since(start); waited != 0 {
+					t.Errorf("waited %s together with the queued request", waited)
+				}
+
+				wg.Wait()
+				if got := source.count(tomorrow); got != 2 {
+					t.Fatalf("source got %d requests, want 2: the queue was full", got)
+				}
+
+				// Места освободились, и первый же запрос получает свежий курс.
+				got, err = s.RatesOn(t.Context(), tomorrow)
+				want(t, got, err, tomorrow, 3, false)
+			})
+		})
+	}
 }
 
 func TestSlotIsFreedAfterFailure(t *testing.T) {
