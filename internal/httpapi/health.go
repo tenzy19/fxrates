@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/tenzy19/fxrates/internal/app"
+	"github.com/tenzy19/fxrates/internal/metrics"
 )
 
 // Health хранит готовность сервиса принимать запросы. Нулевое значение — «не готов».
@@ -21,12 +22,13 @@ func (h *Health) SetReady(ready bool) {
 }
 
 // NewHandler собирает маршруты сервиса.
-func NewHandler(health *Health, rates *app.Service, logger *slog.Logger) http.Handler {
-	a := &api{rates: rates, logger: logger}
+func NewHandler(health *Health, rates *app.Service, logger *slog.Logger, m *metrics.Metrics) http.Handler {
+	a := &api{rates: rates, logger: logger, metrics: m}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", healthz)
 	mux.HandleFunc("GET /readyz", health.readyz)
+	mux.Handle("GET /metrics", m.Handler())
 	mux.Handle("GET /v1/rates", a.handle(a.listRates))
 	mux.Handle("GET /v1/rates/{currency}", a.handle(a.getRate))
 	mux.Handle("GET /v1/convert", a.handle(a.convert))

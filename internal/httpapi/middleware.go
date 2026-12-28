@@ -17,8 +17,8 @@ const statusClientLeft = 499
 // endpoint — обработчик, который возвращает ошибку, а не пишет её сам.
 type endpoint func(w http.ResponseWriter, r *http.Request) error
 
-// handle добавляет к обработчику номер запроса, ответ на ошибку, защиту от паники
-// и строку в логе.
+// handle добавляет к обработчику номер запроса, ответ на ошибку, защиту от паники,
+// метрику и строку в логе.
 func (a *api) handle(next endpoint) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -37,12 +37,14 @@ func (a *api) handle(next endpoint) http.Handler {
 					_ = errInternal.write(rec, requestID)
 				}
 			}
+			duration := time.Since(start)
+			a.metrics.ObserveRequest(r.Pattern, rec.status, duration)
 			a.logger.InfoContext(ctx, "request",
 				"method", r.Method,
 				"path", r.URL.Path,
 				"query", r.URL.RawQuery,
 				"status", rec.status,
-				"duration_ms", time.Since(start).Milliseconds(),
+				"duration_ms", duration.Milliseconds(),
 			)
 		}()
 

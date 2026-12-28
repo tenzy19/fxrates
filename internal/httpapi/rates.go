@@ -10,11 +10,13 @@ import (
 
 	"github.com/tenzy19/fxrates/internal/app"
 	"github.com/tenzy19/fxrates/internal/domain"
+	"github.com/tenzy19/fxrates/internal/metrics"
 )
 
 type api struct {
-	rates  *app.Service
-	logger *slog.Logger
+	rates   *app.Service
+	logger  *slog.Logger
+	metrics *metrics.Metrics
 }
 
 // rateInfo отдаёт курс строкой: число клиент мог бы превратить в неточное дробное.
