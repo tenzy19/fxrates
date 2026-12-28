@@ -64,16 +64,16 @@ func TestRates(t *testing.T) {
 		{
 			"/v1/rates?date=2026-12-28",
 			`{"rate_date":"2026-12-28","stale":false,"rates":[` +
-				`{"currency":"USD","name":"ДОЛЛАР США","rate":"456.73","quant":1},` +
-				`{"currency":"VND","name":"ВЬЕТНАМСКИЙ ДОНГ","rate":"17.64","quant":1000}]}`,
+				`{"currency":"USD","name":"ДОЛЛАР США","rate":"456.73","quant":1,"digits":2},` +
+				`{"currency":"VND","name":"ВЬЕТНАМСКИЙ ДОНГ","rate":"17.64","quant":1000,"digits":0}]}`,
 		},
 		{
 			"/v1/rates/USD?date=2026-12-28",
-			`{"rate_date":"2026-12-28","stale":false,"currency":"USD","name":"ДОЛЛАР США","rate":"456.73","quant":1}`,
+			`{"rate_date":"2026-12-28","stale":false,"currency":"USD","name":"ДОЛЛАР США","rate":"456.73","quant":1,"digits":2}`,
 		},
 		{
 			"/v1/rates/vnd?date=2026-12-28",
-			`{"rate_date":"2026-12-28","stale":false,"currency":"VND","name":"ВЬЕТНАМСКИЙ ДОНГ","rate":"17.64","quant":1000}`,
+			`{"rate_date":"2026-12-28","stale":false,"currency":"VND","name":"ВЬЕТНАМСКИЙ ДОНГ","rate":"17.64","quant":1000,"digits":0}`,
 		},
 	}
 
@@ -89,6 +89,34 @@ func TestRates(t *testing.T) {
 				t.Errorf("body:\n got %s\nwant %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// По null клиент понимает, что пересчитать валюту сервис откажется.
+func TestUnsupportedCurrencyHasNoDigits(t *testing.T) {
+	t.Parallel()
+
+	source := func(_ context.Context, date domain.Date) (domain.Sheet, error) {
+		return domain.NewSheet(date, []domain.Rate{{Currency: "XDR", Name: "СДР", Scaled: 6068500, Quant: 1}})
+	}
+	handler, _ := newTestHandler(t, source, time.Hour)
+	if body := do(t, handler, "/v1/rates/XDR").Body.String(); !strings.Contains(body, `"digits":null`) {
+		t.Errorf("body = %s, want digits null", body)
+	}
+}
+
+func TestPageIsServedAtRoot(t *testing.T) {
+	t.Parallel()
+
+	handler, _ := newTestHandler(t, twoRates, time.Hour)
+	if rec := do(t, handler, "/"); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "<!doctype html>") {
+		t.Errorf("GET / = %d %s", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	// Остальные адреса, похожие на страницу, — обычная ошибка API.
+	for _, path := range []string{"/index.html", "/static/app.js", "/app.js/", "/favicon.ico"} {
+		if rec := do(t, handler, path); rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), `"code":"unknown_path"`) {
+			t.Errorf("GET %s = %d %s, want 404 unknown_path", path, rec.Code, rec.Body)
+		}
 	}
 }
 
@@ -215,7 +243,7 @@ func TestOtherMethodsAreRefused(t *testing.T) {
 	t.Parallel()
 
 	handler, _ := newTestHandler(t, twoRates, time.Hour)
-	for _, path := range []string{"/healthz", "/readyz", "/metrics", "/v1/rates", "/v1/rates/USD", "/v1/convert"} {
+	for _, path := range []string{"/", "/app.js", "/healthz", "/readyz", "/metrics", "/v1/rates", "/v1/rates/USD", "/v1/convert"} {
 		for _, method := range []string{http.MethodPost, http.MethodDelete, http.MethodOptions} {
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), method, path, nil))

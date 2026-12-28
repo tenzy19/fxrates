@@ -4,11 +4,13 @@ package httpapi
 import (
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"sync/atomic"
 
 	"github.com/tenzy19/fxrates/internal/app"
 	"github.com/tenzy19/fxrates/internal/metrics"
+	"github.com/tenzy19/fxrates/internal/web"
 )
 
 // Health хранит готовность сервиса принимать запросы. Нулевое значение — «не готов».
@@ -33,6 +35,7 @@ func NewHandler(health *Health, rates *app.Service, logger *slog.Logger, m *metr
 		"/v1/rates/{currency}": a.handle(a.getRate),
 		"/v1/convert":          a.handle(a.convert),
 	}
+	maps.Copy(routes, web.Routes())
 
 	// Сам ServeMux ответил бы на чужой путь и метод простым текстом. Маршрут без
 	// метода срабатывает, только если не подошёл такой же с GET.

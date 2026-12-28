@@ -82,28 +82,32 @@ func (s Sheet) forConversion(currency string) (Rate, int64, error) {
 	if !ok {
 		return Rate{}, 0, fmt.Errorf("%w: %s", ErrUnknownCurrency, currency)
 	}
-	minor, ok := minorPerUnit(currency)
+	digits, ok := MinorDigits(currency)
 	if !ok {
 		return Rate{}, 0, fmt.Errorf("%w: %s", ErrCurrencyNotSupported, currency)
+	}
+	minor := int64(1)
+	for range digits {
+		minor *= 10
 	}
 	return rate, minor, nil
 }
 
-// minorPerUnit возвращает, сколько минимальных единиц в основной, по ISO 4217.
+// MinorDigits возвращает, сколько у валюты знаков после запятой, по ISO 4217.
 // Здесь только валюты, которые источник публикует сейчас. Новую нужно добавить
 // вручную, сверившись со стандартом.
-func minorPerUnit(currency string) (int64, bool) {
+func MinorDigits(currency string) (int, bool) {
 	switch currency {
 	case "JPY", "KRW", "VND":
-		return 1, true
+		return 0, true
 	case "KWD", "OMR":
-		return 1000, true
+		return 3, true
 	case "KZT",
 		"AED", "AMD", "AUD", "AZN", "BRL", "BYN", "CAD", "CHF", "CNY", "CZK", "DKK",
 		"EGP", "EUR", "GBP", "GEL", "HKD", "HUF", "IDR", "ILS", "INR", "IRR", "KGS",
 		"MDL", "MNT", "MXN", "MYR", "NOK", "PKR", "PLN", "QAR", "RON", "RUB", "SAR",
 		"SEK", "SGD", "THB", "TJS", "TRY", "UAH", "USD", "UZS", "ZAR":
-		return 100, true
+		return 2, true
 	default:
 		return 0, false
 	}
