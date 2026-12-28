@@ -189,7 +189,11 @@ func TestFetchStopsAtBudget(t *testing.T) {
 	t.Run("источник молчит", func(t *testing.T) {
 		t.Parallel()
 
-		client, calls := startSource(t, 50*time.Millisecond, hang)
+		closed := make(chan struct{})
+		client, calls := startSource(t, 50*time.Millisecond, func(n int64, w http.ResponseWriter, r *http.Request) {
+			hang(n, w, r)
+			close(closed)
+		})
 		start := time.Now()
 		_, err := client.Fetch(t.Context(), dec28)
 
@@ -201,6 +205,15 @@ func TestFetchStopsAtBudget(t *testing.T) {
 		}
 		if got := calls.Load(); got > 1 {
 			t.Errorf("source got %d requests, want no retries after the deadline", got)
+		}
+
+		// Соединение должно закрыться, иначе при каждом сбое оставались бы горутины.
+		if calls.Load() == 1 {
+			select {
+			case <-closed:
+			case <-time.After(5 * time.Second):
+				t.Error("request to the source is still open")
+			}
 		}
 	})
 

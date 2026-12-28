@@ -29,6 +29,7 @@ func NewHandler(health *Health, rates *app.Service, logger *slog.Logger) http.Ha
 	mux.HandleFunc("GET /readyz", health.readyz)
 	mux.Handle("GET /v1/rates", a.handle(a.listRates))
 	mux.Handle("GET /v1/rates/{currency}", a.handle(a.getRate))
+	mux.Handle("GET /v1/convert", a.handle(a.convert))
 	return mux
 }
 
